@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.NeonCity" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#37C8FF</item>
+    </style>
+</resources>
