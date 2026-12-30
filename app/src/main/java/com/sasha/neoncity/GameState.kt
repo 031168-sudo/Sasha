@@ -28,7 +28,8 @@ data class Building(
     val y: Float,
     val w: Float,
     val h: Float,
-    val color: Color
+    val color: Color,
+    val height: Float
 )
 
 class Ped(
@@ -152,7 +153,8 @@ class GameState {
                 val w = right - left
                 val h = bottom - top
                 fun add(x: Float, y: Float, ww: Float, hh: Float) {
-                    buildings.add(Building(x, y, ww, hh, palette[rnd.nextInt(palette.size)]))
+                    val height = 100f + rnd.nextFloat() * 190f
+                    buildings.add(Building(x, y, ww, hh, palette[rnd.nextInt(palette.size)], height))
                 }
                 when (rnd.nextInt(4)) {
                     0 -> {
@@ -315,6 +317,8 @@ class GameState {
     }
 
     fun distanceToMission(): Float = hypot(missionX - camX(), missionY - camY())
+
+    fun isBlocked(x: Float, z: Float, r: Float): Boolean = hitsBuilding(x, z, r)
 
     fun toggleVehicle() {
         if (inCar) {
