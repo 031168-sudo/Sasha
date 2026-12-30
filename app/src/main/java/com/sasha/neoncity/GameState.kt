@@ -10,6 +10,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -49,7 +50,35 @@ class Vehicle(
     var prevIx: Int = 0,
     var prevIy: Int = 0,
     var targetIx: Int = 0,
-    var targetIy: Int = 0
+    var targetIy: Int = 0,
+    var police: Boolean = false,
+    var hp: Int = 2,
+    var flash: Float = 0f
+)
+
+class Projectile(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    var life: Float = 1.6f
+)
+
+class Explosion(
+    val x: Float,
+    val y: Float,
+    var age: Float = 0f,
+    val maxAge: Float = 0.75f
+)
+
+class Spark(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    var life: Float,
+    val color: Color,
+    val size: Float
 )
 
 class GameState {
@@ -62,9 +91,14 @@ class GameState {
     var nearCar by mutableStateOf(false)
     var objective by mutableStateOf("Доставка: доберитесь до метки")
     var notice by mutableStateOf("")
+    var wanted by mutableIntStateOf(0)
 
     var moveX = 0f
     var moveY = 0f
+    var firing = false
+    var fireCooldown = 0f
+    var wantedTimer = 0f
+    var shake = 0f
     var gameTime = 0f
     var playerX = (GRID_X / 2) * CELL
     var playerY = (GRID_Y / 2) * CELL
@@ -79,10 +113,14 @@ class GameState {
     val buildings = ArrayList<Building>()
     val vehicles = ArrayList<Vehicle>()
     val peds = ArrayList<Ped>()
+    val projectiles = ArrayList<Projectile>()
+    val explosions = ArrayList<Explosion>()
+    val sparks = ArrayList<Spark>()
 
     private val rnd = Random(20261230)
     private var noticeTimer = 0f
     private var hintCooldown = 0f
+    private var policeRespawnTimer = 0f
 
     private val palette = listOf(
         Color(0xFF6B7A8F), Color(0xFF8D6E63), Color(0xFF7E8C69), Color(0xFF9C7C8C),
@@ -150,6 +188,12 @@ class GameState {
         hintCooldown = 0f
         moveX = 0f
         moveY = 0f
+        firing = false
+        fireCooldown = 0f
+        wanted = 0
+        wantedTimer = 0f
+        shake = 0f
+        policeRespawnTimer = 0f
         paused = false
         inCar = false
         nearCar = false
@@ -159,6 +203,9 @@ class GameState {
         playerAngle = 0f
         vehicles.clear()
         peds.clear()
+        projectiles.clear()
+        explosions.clear()
+        sparks.clear()
 
         // Припаркованные машины рядом со стартом и по городу.
         vehicles.add(Vehicle(1950f, 2140f, (-Math.PI / 2).toFloat(), Color(0xFFFFC107)))
@@ -199,6 +246,14 @@ class GameState {
             trafficCount++
         }
 
+        // Полицейские патрули.
+        var policeSpawned = 0
+        var policeTries = 0
+        while (policeSpawned < 3 && policeTries < 30) {
+            policeTries++
+            if (spawnPoliceCar(420f)) policeSpawned++
+        }
+
         // Прохожие.
         var pedAttempts = 0
         while (peds.size < 28 && pedAttempts < 500) {
@@ -235,6 +290,7 @@ class GameState {
             paused = true
             moveX = 0f
             moveY = 0f
+            firing = false
         }
     }
 
@@ -310,8 +366,12 @@ class GameState {
         } else {
             updateOnFoot(step)
         }
+        updateWeapon(step)
         updateTraffic(step)
         updatePeds(step)
+        updateEffects(step)
+        updateWanted(step)
+        updatePoliceRespawn(step)
         updateMission()
         updateNearCar()
     }
@@ -394,6 +454,7 @@ class GameState {
     }
 
     private fun updateTraffic(dt: Float) {
+        val chasing = wanted > 0
         for (v in vehicles) {
             if (!v.ai) continue
             val dirX = (v.targetIx - v.prevIx).toFloat()
@@ -405,26 +466,78 @@ class GameState {
             val dx = tx - v.x
             val dy = ty - v.y
             val dist = hypot(dx, dy)
+            val chase = v.police && chasing
+            val targetSpeed = if (chase) 155f else 105f
             if (dist < 28f) {
-                val options = ArrayList<Pair<Int, Int>>(4)
-                if (v.targetIx > 0) options.add((v.targetIx - 1) to v.targetIy)
-                if (v.targetIx < GRID_X) options.add((v.targetIx + 1) to v.targetIy)
-                if (v.targetIy > 0) options.add(v.targetIx to (v.targetIy - 1))
-                if (v.targetIy < GRID_Y) options.add(v.targetIx to (v.targetIy + 1))
-                val filtered = options.filter { !(it.first == v.prevIx && it.second == v.prevIy) }
-                val next = if (filtered.isEmpty()) (v.prevIx to v.prevIy) else filtered[rnd.nextInt(filtered.size)]
+                val next = if (chase) {
+                    val destIx = (camX() / CELL).roundToInt().coerceIn(0, GRID_X)
+                    val destIy = (camY() / CELL).roundToInt().coerceIn(0, GRID_Y)
+                    nextStepToward(v.targetIx, v.targetIy, destIx, destIy, v.prevIx, v.prevIy)
+                        ?: pickRandomNext(v)
+                } else {
+                    pickRandomNext(v)
+                }
                 v.prevIx = v.targetIx
                 v.prevIy = v.targetIy
                 v.targetIx = next.first
                 v.targetIy = next.second
             } else {
-                val step = 105f * dt
+                val step = targetSpeed * dt
                 v.x += dx / dist * step
                 v.y += dy / dist * step
                 v.angle = atan2(dy, dx)
-                v.speed = 105f
+                v.speed = targetSpeed
             }
         }
+    }
+
+    private fun pickRandomNext(v: Vehicle): Pair<Int, Int> {
+        val options = ArrayList<Pair<Int, Int>>(4)
+        if (v.targetIx > 0) options.add((v.targetIx - 1) to v.targetIy)
+        if (v.targetIx < GRID_X) options.add((v.targetIx + 1) to v.targetIy)
+        if (v.targetIy > 0) options.add(v.targetIx to (v.targetIy - 1))
+        if (v.targetIy < GRID_Y) options.add(v.targetIx to (v.targetIy + 1))
+        val filtered = options.filter { !(it.first == v.prevIx && it.second == v.prevIy) }
+        return if (filtered.isEmpty()) (v.prevIx to v.prevIy) else filtered[rnd.nextInt(filtered.size)]
+    }
+
+    private fun nextStepToward(sx: Int, sy: Int, tx: Int, ty: Int, avoidX: Int, avoidY: Int): Pair<Int, Int>? {
+        if (sx == tx && sy == ty) return null
+        val w = GRID_X + 1
+        val h = GRID_Y + 1
+        val parent = IntArray(w * h) { -1 }
+        fun id(x: Int, y: Int) = y * w + x
+        val start = id(sx, sy)
+        val target = id(tx, ty)
+        parent[start] = start
+        val queue = ArrayDeque<Int>()
+        queue.add(start)
+        val dirs = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (cur == target) break
+            val cx = cur % w
+            val cy = cur / w
+            for (d in dirs) {
+                val nx = cx + d[0]
+                val ny = cy + d[1]
+                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue
+                val nid = id(nx, ny)
+                if (parent[nid] != -1) continue
+                if (cur == start && nx == avoidX && ny == avoidY) continue
+                parent[nid] = cur
+                queue.add(nid)
+            }
+        }
+        if (parent[target] == -1) return null
+        var cur = target
+        var guard = 0
+        while (parent[cur] != start && cur != start && guard < 100) {
+            cur = parent[cur]
+            guard++
+        }
+        if (cur == start) return null
+        return (cur % w) to (cur / w)
     }
 
     private fun updatePeds(dt: Float) {
@@ -446,6 +559,182 @@ class GameState {
                 p.x = nx
                 p.y = ny
             }
+        }
+    }
+
+    private fun spawnPoliceCar(minDist: Float): Boolean {
+        repeat(40) {
+            val ix = rnd.nextInt(GRID_X + 1)
+            val iy = rnd.nextInt(GRID_Y + 1)
+            val options = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
+                .filter { ix + it.first in 0..GRID_X && iy + it.second in 0..GRID_Y }
+            if (options.isEmpty()) return@repeat
+            val dir = options[rnd.nextInt(options.size)]
+            val dx = dir.first.toFloat()
+            val dy = dir.second.toFloat()
+            val x = ix * CELL - dy * 30f
+            val y = iy * CELL + dx * 30f
+            if (hypot(x - camX(), y - camY()) < minDist) return@repeat
+            if (vehicles.any { hypot(it.x - x, it.y - y) < 70f }) return@repeat
+            vehicles.add(
+                Vehicle(
+                    x = x,
+                    y = y,
+                    angle = atan2(dy, dx),
+                    color = Color(0xFF3B5BDB),
+                    ai = true,
+                    speed = 105f,
+                    prevIx = ix,
+                    prevIy = iy,
+                    targetIx = ix + dir.first,
+                    targetIy = iy + dir.second,
+                    police = true,
+                    hp = 2
+                )
+            )
+            return true
+        }
+        return false
+    }
+
+    private fun updateWeapon(dt: Float) {
+        if (fireCooldown > 0f) fireCooldown -= dt
+        if (firing && fireCooldown <= 0f) {
+            fireCooldown = 0.26f
+            shoot()
+        }
+        val iter = projectiles.iterator()
+        while (iter.hasNext()) {
+            val p = iter.next()
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.life -= dt
+            var remove = p.life <= 0f || p.x < 0f || p.x > WORLD_W || p.y < 0f || p.y > WORLD_H || hitsBuilding(p.x, p.y, 6f)
+            if (!remove) {
+                var victim: Vehicle? = null
+                for (v in vehicles) {
+                    if (v.police && hypot(v.x - p.x, v.y - p.y) < 42f) {
+                        v.hp -= 1
+                        v.flash = 0.22f
+                        spawnSparks(p.x, p.y, 6, Color(0xFFFFD54F))
+                        if (v.hp <= 0) victim = v
+                        remove = true
+                        break
+                    }
+                }
+                if (victim != null) destroyVehicle(victim)
+            }
+            if (remove) iter.remove()
+        }
+        for (v in vehicles) {
+            if (v.flash > 0f) v.flash -= dt
+        }
+    }
+
+    private fun shoot() {
+        val ang: Float
+        val sx: Float
+        val sy: Float
+        if (inCar) {
+            val v = currentVehicle ?: return
+            ang = v.angle
+            sx = v.x + cos(ang) * 48f
+            sy = v.y + sin(ang) * 48f
+        } else {
+            var nearest: Vehicle? = null
+            var bestD = 650f
+            for (v in vehicles) {
+                if (!v.police) continue
+                val d = hypot(v.x - playerX, v.y - playerY)
+                if (d < bestD) {
+                    bestD = d
+                    nearest = v
+                }
+            }
+            ang = if (nearest != null) atan2(nearest.y - playerY, nearest.x - playerX) else playerAngle
+            sx = playerX + cos(ang) * 24f
+            sy = playerY + sin(ang) * 24f
+        }
+        val speed = 920f
+        projectiles.add(Projectile(sx, sy, cos(ang) * speed, sin(ang) * speed))
+        spawnSparks(sx, sy, 3, Color(0xFFFFE082))
+        if (wanted == 0) {
+            wanted = 1
+            wantedTimer = 22f
+            notice = "Внимание: полиция следит за вами"
+            noticeTimer = 2.2f
+        } else if (wantedTimer < 22f) {
+            wantedTimer = 22f
+        }
+    }
+
+    private fun destroyVehicle(v: Vehicle) {
+        if (v === currentVehicle) {
+            inCar = false
+            currentVehicle = null
+            val (rx, ry) = resolveCircle(v.x + 60f, v.y + 30f, 14f)
+            playerX = rx
+            playerY = ry
+        }
+        vehicles.remove(v)
+        explosions.add(Explosion(v.x, v.y))
+        spawnSparks(v.x, v.y, 26, Color(0xFFFFB300))
+        spawnSparks(v.x, v.y, 14, Color(0xFFFF5252))
+        shake = 1f
+        wanted = minOf(3, maxOf(1, wanted + 1))
+        wantedTimer = 30f
+        notice = "Полицейская машина обезврежена! Без пострадавших."
+        noticeTimer = 3.2f
+        policeRespawnTimer = 5f
+    }
+
+    private fun spawnSparks(x: Float, y: Float, count: Int, color: Color) {
+        for (i in 0 until count) {
+            val a = rnd.nextFloat() * (Math.PI * 2).toFloat()
+            val sp = 70f + rnd.nextFloat() * 260f
+            sparks.add(
+                Spark(
+                    x = x,
+                    y = y,
+                    vx = cos(a) * sp,
+                    vy = sin(a) * sp,
+                    life = 0.35f + rnd.nextFloat() * 0.45f,
+                    color = color,
+                    size = 4f + rnd.nextFloat() * 5f
+                )
+            )
+        }
+    }
+
+    private fun updateEffects(dt: Float) {
+        for (e in explosions) e.age += dt
+        explosions.removeAll { it.age >= it.maxAge }
+        for (s in sparks) {
+            s.x += s.vx * dt
+            s.y += s.vy * dt
+            s.vx *= exp(-2.2f * dt)
+            s.vy *= exp(-2.2f * dt)
+            s.life -= dt
+        }
+        sparks.removeAll { it.life <= 0f }
+        if (shake > 0f) shake = (shake - dt * 2.2f).coerceAtLeast(0f)
+    }
+
+    private fun updateWanted(dt: Float) {
+        if (wanted <= 0) return
+        wantedTimer -= dt
+        if (wantedTimer <= 0f) {
+            wanted = 0
+            notice = "Розыск снят. Город снова спокоен."
+            noticeTimer = 2.6f
+        }
+    }
+
+    private fun updatePoliceRespawn(dt: Float) {
+        if (policeRespawnTimer > 0f) policeRespawnTimer -= dt
+        val policeCount = vehicles.count { it.police }
+        if (policeCount < 2 && policeRespawnTimer <= 0f) {
+            policeRespawnTimer = if (spawnPoliceCar(750f)) 3f else 1f
         }
     }
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,8 +89,9 @@ private fun GameCanvas(state: GameState, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         state.tick
         val zoom = density * 0.9f
-        val camX = state.camX()
-        val camY = state.camY()
+        val shakeAmp = state.shake * 12f
+        val camX = state.camX() + if (shakeAmp > 0.01f) sin(state.gameTime * 91f) * shakeAmp else 0f
+        val camY = state.camY() + if (shakeAmp > 0.01f) cos(state.gameTime * 77f) * shakeAmp else 0f
         drawRect(Color(0xFF17251F), size = this.size)
         withTransform({
             translate(size.width / 2f, size.height / 2f)
@@ -193,6 +195,20 @@ private fun DrawScope.drawWorld(state: GameState) {
             drawCircle(Color(0xFFFFF59D), 3.5f, Offset(v.x + 37f, v.y + 11f))
             drawCircle(Color(0xFFFF5252), 3f, Offset(v.x - 37f, v.y - 11f))
             drawCircle(Color(0xFFFF5252), 3f, Offset(v.x - 37f, v.y + 11f))
+            if (v.police) {
+                drawRoundRect(Color(0xFFECEFF1), Offset(v.x - 10f, v.y - 9f), Size(20f, 18f), CornerRadius(4f, 4f))
+                val redOn = ((state.gameTime * 7f + v.x * 0.02f).toInt() % 2 == 0)
+                drawCircle(if (redOn) Color(0xFFFF1744) else Color(0x55FF1744), 4.5f, Offset(v.x - 4.5f, v.y))
+                drawCircle(if (!redOn) Color(0xFF2979FF) else Color(0x552979FF), 4.5f, Offset(v.x + 4.5f, v.y))
+            }
+            if (v.flash > 0f) {
+                drawRoundRect(
+                    Color(0x88FFFFFF),
+                    Offset(v.x - 39f, v.y - 19f),
+                    Size(78f, 38f),
+                    CornerRadius(10f, 10f)
+                )
+            }
             if (isPlayer) {
                 drawRoundRect(
                     Color.White,
@@ -203,6 +219,29 @@ private fun DrawScope.drawWorld(state: GameState) {
                 )
             }
         }
+    }
+
+    for (e in state.explosions) {
+        val t = (e.age / e.maxAge).coerceIn(0f, 1f)
+        val r = 26f + 150f * t
+        val alpha = (1f - t).coerceIn(0f, 1f)
+        drawCircle(Color(0xFFFF7043).copy(alpha = 0.35f * alpha), r, Offset(e.x, e.y))
+        drawCircle(Color(0xFFFFB300).copy(alpha = 0.55f * alpha), r * 0.66f, Offset(e.x, e.y))
+        drawCircle(Color(0xFFFFF59D).copy(alpha = 0.8f * alpha), r * 0.32f, Offset(e.x, e.y))
+        drawCircle(
+            Color(0xFFB0BEC5).copy(alpha = 0.3f * alpha),
+            r * 0.9f,
+            Offset(e.x, e.y - 30f * t),
+            style = Stroke(8f)
+        )
+    }
+    for (p in state.projectiles) {
+        drawCircle(Color(0x55FFB300), 13f, Offset(p.x, p.y))
+        drawCircle(Color(0xFFFFF176), 6f, Offset(p.x, p.y))
+    }
+    for (s in state.sparks) {
+        val alpha = (s.life * 2f).coerceIn(0f, 1f)
+        drawCircle(s.color.copy(alpha = alpha), s.size, Offset(s.x, s.y))
     }
 
     for (p in state.peds) {
@@ -236,6 +275,19 @@ private fun GameHud(state: GameState) {
                     Text("${state.money} ₽", color = Color(0xFFFFD54F), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(14.dp))
                     Text("Заказов: ${state.completed}", color = Color.White, fontSize = 14.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).background(Color(0x33FFFFFF)).clickable { state.pause() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("II", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (state.wanted > 0) {
+                Spacer(Modifier.height(6.dp))
+                HudPanel {
+                    Text("Розыск: ${"★".repeat(state.wanted)}", color = Color(0xFFFFB74D), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -249,29 +301,23 @@ private fun GameHud(state: GameState) {
             }
         }
         if (state.notice.isNotEmpty()) {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 18.dp)) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = 54.dp, start = 16.dp, end = 16.dp)) {
                 Box(
                     Modifier
                         .background(Color(0xDD0E1A14), RoundedCornerShape(14.dp))
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
-                    Text(state.notice, color = Color(0xFF8CFFB4), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        state.notice,
+                        color = Color(0xFF8CFFB4),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
-        Column(
-            Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 14.dp),
-            horizontalAlignment = Alignment.End
-        ) {
-            Minimap(state, Modifier.size(120.dp))
-            Spacer(Modifier.height(8.dp))
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).background(Color(0xCC0B1118)).clickable { state.pause() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("II", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
+        Minimap(state, Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 14.dp).size(104.dp))
         if (state.inCar) {
             val car = state.currentVehicle
             val kmh = if (car != null) (abs(car.speed) * UNIT_TO_METERS * 3.6f).toInt() else 0
@@ -335,9 +381,9 @@ private fun Minimap(state: GameState, modifier: Modifier = Modifier) {
 @Composable
 private fun Controls(state: GameState) {
     Box(Modifier.fillMaxSize()) {
-        Joystick(state, Modifier.align(Alignment.BottomStart).padding(start = 22.dp, bottom = 22.dp).size(176.dp))
+        Joystick(state, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 18.dp).size(170.dp))
         Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 26.dp, bottom = 24.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val label: String
@@ -360,20 +406,44 @@ private fun Controls(state: GameState) {
                     bg = Color(0x661A222C)
                 }
             }
+            FireButton(state)
+            Spacer(Modifier.height(8.dp))
             Box(
-                Modifier.size(96.dp).clip(CircleShape).background(bg).clickable(enabled = active) { state.toggleVehicle() },
+                Modifier.size(84.dp).clip(CircleShape).background(bg).clickable(enabled = active) { state.toggleVehicle() },
                 contentAlignment = Alignment.Center
             ) {
-                Text(label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             val hint = when {
                 state.inCar -> "Джойстик: газ и руль"
                 state.nearCar -> "Нажмите, чтобы сесть"
                 else -> "Найдите машину рядом"
             }
-            Text(hint, color = Color(0xE6FFFFFF), fontSize = 11.sp)
+            Text(hint, color = Color(0xE6FFFFFF), fontSize = 10.sp)
         }
+    }
+}
+
+@Composable
+private fun FireButton(state: GameState, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(80.dp)
+            .clip(CircleShape)
+            .background(Color(0xCCE65100))
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        state.firing = true
+                        tryAwaitRelease()
+                        state.firing = false
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text("Огонь", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -446,7 +516,7 @@ private fun StartOverlay(state: GameState) {
             Text("Открытый мини-город • Русская версия • 0+", color = Color(0xFFB8C4D0), fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             Text(
-                "Доставляйте заказы и подвозите пассажиров. Ищите метку, садитесь в машину и следите за картой. Город спокойный: без мата, крови и плохих слов.",
+                "Доставляйте заказы и подвозите пассажиров. Ищите метку, садитесь в машину и следите за картой. Есть бластер: полицейские машины можно обезвредить — без крови, мата и пострадавших.",
                 color = Color.White,
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
@@ -454,7 +524,7 @@ private fun StartOverlay(state: GameState) {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Левый джойстик — движение и руль. Кнопка справа — сесть в машину или выйти. «II» — пауза.",
+                "Левый джойстик — движение и руль. «Огонь» — выстрел (на пешей прогулке есть автонаведение на полицейскую машину). Кнопка справа — сесть в машину или выйти. «II» — пауза.",
                 color = Color(0xFFB8C4D0),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
@@ -476,7 +546,9 @@ private fun StartOverlay(state: GameState) {
 @Composable
 private fun PauseOverlay(state: GameState) {
     Box(
-        Modifier.fillMaxSize().background(Color(0xCC0B1118)).padding(20.dp),
+        Modifier.fillMaxSize().background(Color(0xCC0B1118))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
